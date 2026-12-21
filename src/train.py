@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections import Counter
@@ -244,12 +245,65 @@ def build_classifier(
     )
 
 
+def hash_feature_split(
+    paths: np.ndarray,
+    labels: np.ndarray,
+    features: np.ndarray,
+) -> str:
+    """Compute a deterministic SHA-256 digest over a feature split (paths, labels, embeddings)."""
+    if len(paths) == 0:
+        return ""
+    norm_paths = [str(p).replace("\\", "/") for p in paths]
+    order = sorted(range(len(norm_paths)), key=lambda i: (norm_paths[i], int(labels[i])))
+    digest = hashlib.sha256()
+    for idx in order:
+        digest.update(f"{norm_paths[idx]}\t{int(labels[idx])}\n".encode())
+        digest.update(np.ascontiguousarray(features[idx], dtype="<f4").tobytes())
+    return digest.hexdigest()
+
+
+def _count_split_tracks(paths: np.ndarray, labels: np.ndarray) -> tuple[int, int, int]:
+    """Return (total_tracks, pos_tracks, neg_tracks) deduplicated by track path."""
+    by_path = {str(p): int(y) for p, y in zip(paths, labels, strict=True)}
+    pos = sum(1 for y in by_path.values() if y == 1)
+    total = len(by_path)
+    return total, pos, total - pos
+
+
+def summarize_thresholds(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    thresholds: list[float],
+) -> dict[str, dict[str, float | int]]:
+    """Compute precision, recall, F1, and predicted positive count at each threshold."""
+    out: dict[str, dict[str, float | int]] = {}
+    for threshold in thresholds:
+        preds = (y_prob >= threshold).astype(np.int64)
+        out[f"{threshold:.2f}"] = {
+            "precision": round(float(precision_score(y_true, preds, zero_division=0)), 6),
+            "recall": round(float(recall_score(y_true, preds, zero_division=0)), 6),
+            "f1": round(float(f1_score(y_true, preds, zero_division=0)), 6),
+            "pred_pos": int(np.sum(preds == 1)),
+        }
+    return out
+
+
+def append_train_history(history_path: Path, record: dict[str, Any]) -> None:
+    """Best-effort append of one training run summary to a JSONL analysis log."""
+    try:
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        with history_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        logger.warning("Could not append training history to '%s': %s", history_path, exc)
+
+
 def evaluate_thresholds(
     y_true: np.ndarray,
     y_prob: np.ndarray,
     thresholds: list[float],
-) -> None:
-    """Print track-level validation metrics and a per-threshold precision/recall table."""
+) -> dict[str, Any]:
+    """Print track-level validation metrics and return a structured summary dict."""
     default_pred = (y_prob >= 0.5).astype(np.int64)
     precision = float(precision_score(y_true, default_pred, zero_division=0))
     recall = float(recall_score(y_true, default_pred, zero_division=0))
@@ -259,6 +313,7 @@ def evaluate_thresholds(
 
     val_pos = int(np.sum(y_true == 1))
     val_neg = int(np.sum(y_true == 0))
+    per_threshold = summarize_thresholds(y_true, y_prob, thresholds)
 
     typer.echo("")
     typer.echo("=" * 68)
@@ -276,15 +331,25 @@ def evaluate_thresholds(
     typer.echo("-" * 68)
 
     for threshold in thresholds:
-        preds = (y_prob >= threshold).astype(np.int64)
-        p = float(precision_score(y_true, preds, zero_division=0))
-        r = float(recall_score(y_true, preds, zero_division=0))
-        f = float(f1_score(y_true, preds, zero_division=0))
-        pred_pos = int(np.sum(preds == 1))
-        typer.echo(f"{threshold:10.2f} | {p:10.4f} | {r:10.4f} | {f:10.4f} | {pred_pos:10d}")
+        row = per_threshold[f"{threshold:.2f}"]
+        typer.echo(
+            f"{threshold:10.2f} | {row['precision']:10.4f} | {row['recall']:10.4f} | "
+            f"{row['f1']:10.4f} | {int(row['pred_pos']):10d}"
+        )
 
     typer.echo("=" * 68)
     typer.echo("")
+    return {
+        "tracks": int(len(y_true)),
+        "pos": val_pos,
+        "neg": val_neg,
+        "roc_auc": round(roc_auc, 6),
+        "pr_auc": round(pr_auc, 6),
+        "precision_at_0.50": round(precision, 6),
+        "recall_at_0.50": round(recall, 6),
+        "f1_at_0.50": round(f1, 6),
+        "thresholds": per_threshold,
+    }
 
 
 def parse_thresholds(raw: str) -> list[float]:
@@ -429,7 +494,7 @@ def main(
     pos_index = int(np.where(clf.classes_ == 1)[0][0])
     val_chunk_probs = clf.predict_proba(x_val)[:, pos_index]
     val_track_y, val_track_scores, _ = aggregate_track_scores(p_val, y_val, val_chunk_probs)
-    evaluate_thresholds(val_track_y, val_track_scores, parsed_thresholds)
+    val_summary = evaluate_thresholds(val_track_y, val_track_scores, parsed_thresholds)
 
     if refit_full:
         logger.info(
@@ -451,6 +516,7 @@ def main(
 
     model_output.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(clf, model_output)
+    trained_at = datetime.now(UTC).isoformat(timespec="seconds")
     meta_path = model_output.with_suffix(".meta.json")
     meta_path.write_text(
         json.dumps(
@@ -466,7 +532,7 @@ def main(
                 "classifier": classifier_type.value,
                 "tracks": n_train_tracks,
                 "chunks": int(len(train_labels)),
-                "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "trained_at": trained_at,
             },
             indent=2,
         ),
@@ -474,6 +540,7 @@ def main(
     )
     logger.info("Saved classifier to '%s' (meta: '%s').", model_output, meta_path)
 
+    eval_summary: dict[str, Any] | None = None
     if eval_mask.any() and len(np.unique(eval_labels)) == 2:
         try:
             from src.eval import evaluate_pool, print_report
@@ -485,7 +552,71 @@ def main(
             eval_paths, eval_labels, eval_chunk_probs
         )
         if len(np.unique(eval_track_y)) == 2:
-            print_report("Frozen Evaluation Pool", evaluate_pool(eval_track_scores, eval_track_y))
+            pool_metrics = evaluate_pool(eval_track_scores, eval_track_y)
+            print_report("Frozen Evaluation Pool", pool_metrics)
+            eval_summary = {
+                "sha256": hash_feature_split(eval_paths, eval_labels, eval_features),
+                "tracks": int(pool_metrics["n"]),
+                "pos": int(pool_metrics["pos"]),
+                "neg": int(pool_metrics["neg"]),
+                "chunks": int(len(eval_labels)),
+                "auc": round(float(pool_metrics["auc"]), 6),
+                "ap": round(float(pool_metrics["ap"]), 6),
+                "recall_at_0.50": round(float(pool_metrics["recall_at_threshold"]), 6),
+                **{
+                    k: round(float(pool_metrics[k]), 6)
+                    for k in ("p@10", "p@20", "p@50", "p@100")
+                    if k in pool_metrics
+                },
+                "thresholds": summarize_thresholds(
+                    eval_track_y, eval_track_scores, parsed_thresholds
+                ),
+            }
+
+    train_tracks_n, train_pos_n, train_neg_n = _count_split_tracks(train_paths, train_labels)
+    train_sha = hash_feature_split(train_paths, train_labels, train_features)
+    history_path = model_output.parent / "train_history.jsonl"
+    append_train_history(
+        history_path,
+        {
+            "trained_at": trained_at,
+            "model": str(model_output),
+            "features": str(features_path),
+            "backbone": {
+                "name": cache.model_name,
+                "dim": int(cache.features.shape[1]),
+                "chunk_sec": cache.chunk_sec,
+                "max_chunks": cache.max_chunks,
+                "layer_start": cache.layer_start,
+                "layer_end": cache.layer_end,
+                "pooling": cache.pooling,
+            },
+            "config": {
+                "classifier": classifier_type.value,
+                "C": c_value,
+                "balanced": balanced,
+                "val_ratio": val_ratio,
+                "refit_full": refit_full,
+                "seed": seed,
+            },
+            "train": {
+                "sha256": train_sha,
+                "tracks": train_tracks_n,
+                "pos": train_pos_n,
+                "neg": train_neg_n,
+                "chunks": int(len(train_labels)),
+            },
+            "val": val_summary,
+            "eval": eval_summary,
+        },
+    )
+    eval_sha_short = eval_summary["sha256"][:12] if eval_summary else "-"
+    logger.info(
+        "Logged run to '%s' (train_sha=%s, eval_sha=%s).",
+        history_path,
+        train_sha[:12],
+        eval_sha_short,
+    )
 
 
 if __name__ == "__main__":

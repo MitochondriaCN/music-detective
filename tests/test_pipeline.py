@@ -20,6 +20,7 @@ from src.layout import parse_track_path
 from src.lint_data import check_cross_split_duplicates, check_group_conflicts, check_layout
 from src.server import InferenceRuntime, ServerSettings, _load_classifier, app
 from src.train import app as train_app
+from src.train import hash_feature_split
 from tests.test_backbone import DummyMuQ, make_wav_bytes
 
 
@@ -112,6 +113,36 @@ def test_full_pipeline_extract_train_eval_server(tmp_path: Path) -> None:
     assert meta["backbone"] == "dummy/muq"
     assert meta["pooling"] == "mean_std"
     assert meta["tracks"] == 8
+
+    # Verify non-invasive JSONL training history with deterministic train/eval hashes
+    history_path = clf_path.parent / "train_history.jsonl"
+    assert history_path.is_file()
+    entries = [
+        json.loads(line)
+        for line in history_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(entries) == 1
+    rec = entries[0]
+    assert rec["train"]["tracks"] == 8
+    assert rec["train"]["pos"] == 4
+    assert rec["train"]["neg"] == 4
+    assert len(rec["train"]["sha256"]) == 64
+    assert rec["eval"]["tracks"] == 4
+    assert rec["eval"]["pos"] == 2
+    assert rec["eval"]["neg"] == 2
+    assert len(rec["eval"]["sha256"]) == 64
+    assert "0.85" in rec["eval"]["thresholds"]
+
+    # Order-independence and sensitivity of split hash
+    p_a = np.array([r"train\pos\a.wav", r"train\neg\b.wav"])
+    p_b = np.array(["train/neg/b.wav", "train/pos/a.wav"])
+    y_a = np.array([1, 0])
+    y_b = np.array([0, 1])
+    x_a = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    x_b = np.array([[3.0, 4.0], [1.0, 2.0]], dtype=np.float32)
+    assert hash_feature_split(p_a, y_a, x_a) == hash_feature_split(p_b, y_b, x_b)
+    assert hash_feature_split(p_a, y_a, x_a) != hash_feature_split(p_a, np.array([0, 0]), x_a)
 
     # Run src.eval CLI with --sweep and --save-baseline
     baseline_path = tmp_path / "artifacts" / "eval_baseline.json"
