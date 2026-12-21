@@ -70,24 +70,44 @@ def _fetch_one(
 ) -> tuple[str, str]:
     title = row["title"]
     artist = row["artist"]
+    album = row.get("album", "")
+    try:
+        duration_sec = int(row.get("duration") or 0)
+    except ValueError:
+        duration_sec = 0
     label = f"{artist} - {title}" if artist else title
 
-    cand: TrackCandidate | None = None
+    dz_hit: tuple[TrackCandidate, float] | None = None
     try:
-        cand = deezer.find_best_track(artist, title)
+        dz_hit = deezer.find_best_track_scored(
+            artist, title, album=album, duration_sec=duration_sec
+        )
     except Exception:
-        cand = None
-    if cand is None:
-        try:
-            cand = itunes.find_best_track(artist, title, countries=countries)
-        except Exception:
-            cand = None
+        dz_hit = None
 
-    if cand is None:
+    best_hit = dz_hit
+    # Cross-check iTunes whenever Deezer missed or returned a less-than-certain match
+    if dz_hit is None or dz_hit[1] < 11.0:
+        it_hit: tuple[TrackCandidate, float] | None = None
+        try:
+            it_hit = itunes.find_best_track_scored(
+                artist, title, album=album, duration_sec=duration_sec, countries=countries
+            )
+        except Exception:
+            it_hit = None
+        if it_hit is not None and (best_hit is None or it_hit[1] > best_hit[1]):
+            best_hit = it_hit
+
+    if best_hit is None:
         return "miss", label
+    cand, match_score = best_hit
 
     if dry_run:
-        return "match", f"{label} -> {cand.source}:{cand.source_id} ({cand.artist} - {cand.title})"
+        return (
+            "match",
+            f"{label} -> [{match_score:.1f}] {cand.source}:{cand.source_id} "
+            f"({cand.artist} - {cand.title}, {cand.duration_sec}s)",
+        )
 
     audio_bytes = download_bytes(cand.preview_url, timeout=30.0, retries=3)
     digest = hashlib.sha256(audio_bytes).hexdigest()

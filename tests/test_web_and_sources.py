@@ -11,7 +11,12 @@ from pathlib import Path
 from scripts.browse.server import BrowseServer
 from scripts.review.finalize import apply_finalize, plan_finalize
 from scripts.review.server import ReviewServer
-from scripts.sources import parse_playlist_file, track_fingerprint
+from scripts.sources import (
+    TrackCandidate,
+    parse_playlist_file,
+    score_track_match,
+    track_fingerprint,
+)
 from tests.test_backbone import make_wav_bytes
 
 
@@ -39,6 +44,51 @@ def test_parse_playlist_utf16_and_plain_text(tmp_path: Path) -> None:
         ("Toto", "Africa"),
         ("Yorushika", "Nautilus"),
     ]
+
+
+def test_score_track_match_disambiguates_duration_and_rejects_junk() -> None:
+    def make_cand(artist: str, title: str, album: str, dur: int) -> TrackCandidate:
+        return TrackCandidate(
+            track_id="deezer_1",
+            source="deezer",
+            source_id="1",
+            title=title,
+            artist=artist,
+            album=album,
+            year="",
+            genre="",
+            duration_sec=dur,
+            preview_url="https://example.com/a.mp3",
+            preview_ext=".mp3",
+            cover_url="",
+            page_url="",
+        )
+
+    real_genesis = make_cand("Genesis", "Mama (2007 Remaster)", "Genesis (2007 Remaster)", 410)
+    wrong_genesis = make_cand("Genesis", "Mama", "Génesis A-Dios", 176)
+    karaoke = make_cand("Karaoke Hits", "Mama (Karaoke Version)", "Karaoke", 410)
+    unrelated = make_cand("Other Band", "Different Song", "Other Album", 410)
+
+    s_real = score_track_match(
+        real_genesis, artist="Genesis", title="Mama", album="Genesis (Remastered)", duration_sec=410
+    )
+    s_wrong = score_track_match(
+        wrong_genesis,
+        artist="Genesis",
+        title="Mama",
+        album="Genesis (Remastered)",
+        duration_sec=410,
+    )
+    s_karaoke = score_track_match(
+        karaoke, artist="Genesis", title="Mama", album="Genesis (Remastered)", duration_sec=410
+    )
+    s_unrelated = score_track_match(
+        unrelated, artist="Genesis", title="Mama", album="Genesis (Remastered)", duration_sec=410
+    )
+
+    assert s_real > s_wrong + 8.0
+    assert s_karaoke < 6.0
+    assert s_unrelated < 0.0
 
 
 def test_review_server_and_finalize(tmp_path: Path) -> None:

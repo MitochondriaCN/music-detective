@@ -84,6 +84,87 @@ def _read_text_auto(path: Path) -> str:
         return raw.decode("utf-16", errors="replace")
 
 
+_JUNK_VERSION_RE = re.compile(
+    r"\b(karaoke|tribute|instrumental|lullaby|8-bit|8bit|music box|piano version|cover)\b"
+    r"|伴奏|纯音乐|钢琴版|卡拉OK",
+    re.IGNORECASE,
+)
+_LIVE_VERSION_RE = re.compile(r"(\blive\b|现场|演唱会|演唱會|en vivo|ライヴ)", re.IGNORECASE)
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _text_similarity_score(want: str, got: str) -> float:
+    """Return 5.0 for exact match, 2.5 for substring (or CJK char overlap >=50%), else 0.0."""
+    if not want or not got:
+        return 0.0
+    if want == got:
+        return 5.0
+    if want in got or got in want:
+        return 2.5
+    if _has_cjk(want) and _has_cjk(got):
+        overlap = len(set(want) & set(got)) / max(1, len(set(want)))
+        if overlap >= 0.5:
+            return 2.5
+    return 0.0
+
+
+def score_track_match(
+    cand: TrackCandidate,
+    *,
+    artist: str,
+    title: str,
+    album: str = "",
+    duration_sec: int = 0,
+    rank_idx: int = 0,
+) -> float:
+    """Score how accurately a preview candidate matches the requested playlist track."""
+    want_title = normalize_text(title)
+    want_artist = normalize_text(artist)
+    want_album = normalize_text(album)
+
+    t_score = _text_similarity_score(want_title, normalize_text(cand.title))
+    a_score = _text_similarity_score(want_artist, normalize_text(cand.artist))
+
+    # Must match at least title or artist (reject completely unrelated hits)
+    if t_score == 0.0 and a_score == 0.0:
+        return -10.0
+
+    score = t_score + a_score
+
+    # Album match bonus
+    if want_album and cand.album:
+        ca_alb = normalize_text(cand.album)
+        if want_album == ca_alb or want_album in ca_alb or ca_alb in want_album:
+            score += 2.5
+
+    # Duration match is a strong disambiguator across namesakes, edits, and covers
+    if duration_sec > 0 and cand.duration_sec > 0:
+        diff = abs(duration_sec - cand.duration_sec)
+        if diff <= 5:
+            score += 4.0
+        elif diff <= 15:
+            score += 2.0
+        elif diff <= 30:
+            score += 0.5
+        elif diff > 45:
+            score -= 4.0
+
+    # Penalize karaoke/instrumental/tribute/cover/live unless explicitly requested
+    want_blob = f"{artist} {title} {album}"
+    cand_blob = f"{cand.artist} {cand.title} {cand.album}"
+    if _JUNK_VERSION_RE.search(cand_blob) and not _JUNK_VERSION_RE.search(want_blob):
+        score -= 8.0
+    if _LIVE_VERSION_RE.search(cand_blob) and not _LIVE_VERSION_RE.search(want_blob):
+        score -= 2.5
+
+    # Slight preference for higher-ranked search results as tie-breaker
+    score += max(0.0, 0.8 - 0.1 * rank_idx)
+    return score
+
+
 def parse_playlist_file(path: Path) -> list[dict[str, str]]:
     """Parse an Apple Music exported TSV (UTF-16/UTF-8) or plain 'Artist - Title' file.
 
@@ -111,6 +192,7 @@ def parse_playlist_file(path: Path) -> list[dict[str, str]]:
                     "genre": (row.get("类型") or row.get("Genre") or "").strip(),
                     "year": (row.get("年份") or row.get("Year") or "").strip(),
                     "plays": (row.get("播放次数") or row.get("Plays") or "0").strip(),
+                    "duration": (row.get("时长") or row.get("Time") or "").strip(),
                 }
             )
         return rows
@@ -131,6 +213,7 @@ def parse_playlist_file(path: Path) -> list[dict[str, str]]:
                     "genre": "",
                     "year": "",
                     "plays": "0",
+                    "duration": "",
                 }
             )
         else:
@@ -142,6 +225,7 @@ def parse_playlist_file(path: Path) -> list[dict[str, str]]:
                     "genre": "",
                     "year": "",
                     "plays": "0",
+                    "duration": "",
                 }
             )
     return rows
@@ -189,7 +273,11 @@ class _RateLimitedHTTP:
 
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept": "application/json",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
             )
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -366,31 +454,44 @@ class DeezerClient:
                     out.append(cand)
         return out
 
-    def find_best_track(self, artist: str, title: str) -> TrackCandidate | None:
+    def find_best_track_scored(
+        self,
+        artist: str,
+        title: str,
+        *,
+        album: str = "",
+        duration_sec: int = 0,
+    ) -> tuple[TrackCandidate, float] | None:
         query = f"{artist} {title}".strip()
-        candidates = self.search_tracks(query, limit=8)
-        if not candidates and title:
-            candidates = self.search_tracks(title, limit=8)
+        candidates = self.search_tracks(query, limit=10)
         if not candidates:
             return None
-        want_title = normalize_text(title)
-        want_artist = normalize_text(artist)
-        best: tuple[int, TrackCandidate] | None = None
-        for cand in candidates:
-            score = 0
-            ct = normalize_text(cand.title)
-            ca = normalize_text(cand.artist)
-            if want_title and ct == want_title:
-                score += 4
-            elif want_title and (want_title in ct or ct in want_title):
-                score += 2
-            if want_artist and ca == want_artist:
-                score += 4
-            elif want_artist and (want_artist in ca or ca in want_artist):
-                score += 2
-            if best is None or score > best[0]:
-                best = (score, cand)
-        return best[1] if best is not None and best[0] >= 2 else None
+        best: tuple[float, TrackCandidate] | None = None
+        for idx, cand in enumerate(candidates):
+            s = score_track_match(
+                cand,
+                artist=artist,
+                title=title,
+                album=album,
+                duration_sec=duration_sec,
+                rank_idx=idx,
+            )
+            if best is None or s > best[0]:
+                best = (s, cand)
+        if best is not None and best[0] >= 6.0:
+            return best[1], best[0]
+        return None
+
+    def find_best_track(
+        self,
+        artist: str,
+        title: str,
+        *,
+        album: str = "",
+        duration_sec: int = 0,
+    ) -> TrackCandidate | None:
+        res = self.find_best_track_scored(artist, title, album=album, duration_sec=duration_sec)
+        return res[0] if res is not None else None
 
 
 class ITunesClient:
@@ -466,53 +567,50 @@ class ITunesClient:
                     out.append(cand)
         return out
 
+    def find_best_track_scored(
+        self,
+        artist: str,
+        title: str,
+        *,
+        album: str = "",
+        duration_sec: int = 0,
+        countries: tuple[str, ...] = ("tw", "jp", "us"),
+    ) -> tuple[TrackCandidate, float] | None:
+        query = f"{artist} {title}".strip()
+        best_overall: tuple[float, TrackCandidate] | None = None
+        for country in countries:
+            candidates = self.search_songs(query, country=country, limit=8)
+            for idx, cand in enumerate(candidates):
+                s = score_track_match(
+                    cand,
+                    artist=artist,
+                    title=title,
+                    album=album,
+                    duration_sec=duration_sec,
+                    rank_idx=idx,
+                )
+                if best_overall is None or s > best_overall[0]:
+                    best_overall = (s, cand)
+            if best_overall is not None and best_overall[0] >= 12.0:
+                return best_overall[1], best_overall[0]
+        if best_overall is not None and best_overall[0] >= 6.0:
+            return best_overall[1], best_overall[0]
+        return None
+
     def find_best_track(
         self,
         artist: str,
         title: str,
         *,
+        album: str = "",
+        duration_sec: int = 0,
         countries: tuple[str, ...] = ("tw", "jp", "us"),
     ) -> TrackCandidate | None:
-        query = f"{artist} {title}".strip()
-        want_title = normalize_text(title)
-        want_artist = normalize_text(artist)
-        best_overall: tuple[int, TrackCandidate] | None = None
-        for country in countries:
-            candidates = self.search_songs(query, country=country, limit=6)
-            if not candidates:
-                continue
-            best: tuple[int, TrackCandidate] | None = None
-            for cand in candidates:
-                score = 0
-                ct = normalize_text(cand.title)
-                ca = normalize_text(cand.artist)
-                if want_title and ct == want_title:
-                    score += 4
-                elif (
-                    want_title
-                    and (want_title in ct or ct in want_title)
-                    or (
-                        want_title
-                        and len(set(want_title) & set(ct)) / max(1, len(set(want_title))) >= 0.5
-                    )
-                ):
-                    score += 2
-                if want_artist and ca == want_artist:
-                    score += 4
-                elif (
-                    want_artist
-                    and (want_artist in ca or ca in want_artist)
-                    or (
-                        want_artist
-                        and len(set(want_artist) & set(ca)) / max(1, len(set(want_artist))) >= 0.5
-                    )
-                ):
-                    score += 2
-                if best is None or score > best[0]:
-                    best = (score, cand)
-            if best is not None:
-                if best[0] >= 4:
-                    return best[1]
-                if best_overall is None or best[0] > best_overall[0]:
-                    best_overall = best
-        return best_overall[1] if best_overall is not None and best_overall[0] >= 2 else None
+        res = self.find_best_track_scored(
+            artist,
+            title,
+            album=album,
+            duration_sec=duration_sec,
+            countries=countries,
+        )
+        return res[0] if res is not None else None
