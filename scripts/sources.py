@@ -416,6 +416,20 @@ class DeezerClient:
         first = items[0]
         return int(first["id"]), str(first.get("name") or name)
 
+    def search_artists(self, query: str, *, limit: int = 5) -> list[tuple[int, str]]:
+        """Return candidate artists (id, name) for a free-text query."""
+        q = urllib.parse.quote(query.strip())
+        if not q:
+            return []
+        items = self._http.get_json(f"{self.BASE}/search/artist?q={q}&limit={limit}").get(
+            "data", []
+        )
+        return [
+            (int(item["id"]), str(item.get("name") or ""))
+            for item in items
+            if isinstance(item, dict) and item.get("id")
+        ]
+
     def artist_top_tracks(
         self, artist_id: int, *, limit: int = 25, discovery: str = ""
     ) -> list[TrackCandidate]:
