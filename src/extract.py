@@ -182,6 +182,11 @@ def extract_dataset(
         raise RuntimeError("No valid audio tracks were decoded. Aborting.")
 
     features = np.concatenate(feature_chunks, axis=0).astype(np.float32, copy=False)
+    if not np.isfinite(features).all():
+        bad_chunks = int((~np.isfinite(features).all(axis=1)).sum())
+        raise RuntimeError(
+            f"Feature extraction produced non-finite embeddings for {bad_chunks} chunk(s)."
+        )
     labels = np.asarray(label_chunks, dtype=np.int64)
     paths = np.asarray(path_chunks, dtype=np.str_)
     track_ids = np.asarray(track_id_chunks, dtype=np.str_)

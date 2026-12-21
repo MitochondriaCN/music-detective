@@ -31,7 +31,7 @@ uv run python -m src.train --refit-full
 
 - **30 秒切片对齐**：爬虫抓的是 30 秒试听（1 chunk）；完整歌在 `slice_audio_chunks` 里会先去首尾静音，时长 ≥ 75s 时再裁掉首尾最多 15s 边缘，均匀采样最多 `max_chunks=5` 段 30 秒窗口。训练时每段 chunk 赋权 `1 / n_chunks(track)`，使完整歌和 30 秒片段在分类器里等权；验证与评测均按单曲汇总。
 - **多层 + 均值/标准差池化**：默认对第 `6..12` 层 Conformer 输出做有效帧掩码的 `mean` + `std` 拼接（2048 维 L2 归一化），捕捉配器/和声（中层）与旋律/律动动态（高层 + std）。
-- **FP16 安全策略**：`MuQFeatureExtractor` 保持模型权重在 FP32（仅约 1.24 GB），CUDA 推理时用 `torch.amp.autocast("cuda", dtype=torch.float16)`，既避免 `MelSTFT` 精度问题，又能吃满 TensorCore 且不爆 8GB 显存。
+- **FP16 安全策略**：`MuQFeatureExtractor` 保持模型权重在 FP32（仅约 1.24 GB）；CUDA 推理时 `MelSTFT`/log-mel 预处理强制 FP32（放进 autocast 会溢出成 NaN），卷积与 Conformer 走 `torch.amp.autocast("cuda", dtype=torch.float16)`，既保证精度又能吃满 TensorCore 且不爆 8GB 显存。
 - **爬虫完全解耦**：`scripts/music_crawler.py` 只调 `/predict`，绝不读写 `data/`。支持 Deezer（关联艺人图谱 BFS + 分类榜 + 关键词/歌单）和 iTunes（多国区搜索），支持 `--seed-playlist` 同时做种子艺人和去重排除。
 
 ## 硬规则

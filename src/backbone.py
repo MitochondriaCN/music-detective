@@ -322,6 +322,25 @@ class MuQFeatureExtractor:
             self.max_chunks,
         )
 
+    def _hidden_states(self, batch: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        inner = getattr(self.model, "model", None)
+        if (
+            self.use_fp16
+            and self.device.type == "cuda"
+            and inner is not None
+            and "melspec_2048" in getattr(inner, "features", ())
+            and all(hasattr(inner, name) for name in ("preprocessing", "normalize", "encoder"))
+        ):
+            # Keep log-mel preprocessing FP32; FP16 autocast overflows MelSTFT into NaN.
+            with torch.amp.autocast(device_type="cuda", enabled=False):
+                features = inner.preprocessing(batch.float(), features=["melspec_2048"])
+                features = inner.normalize(features)
+            with torch.amp.autocast(device_type="cuda", dtype=torch.float16):
+                _, hidden_states, _ = inner.encoder(features["melspec_2048"], is_features_only=True)
+            return hidden_states
+        output = self.model(batch, output_hidden_states=True)
+        return output.hidden_states
+
     def extract_batch(
         self,
         waveforms: torch.Tensor | np.ndarray,
@@ -342,8 +361,7 @@ class MuQFeatureExtractor:
         )
         with torch.inference_mode(), autocast_ctx:
             batch = tensor.to(device=self.device, non_blocking=self.device.type == "cuda")
-            output = self.model(batch, output_hidden_states=True)
-            hidden_states = output.hidden_states
+            hidden_states = self._hidden_states(batch)
 
         return pool_hidden_states(
             hidden_states,
