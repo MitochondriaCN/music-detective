@@ -256,17 +256,22 @@ def download_bytes(url: str, *, timeout: float = 30.0, retries: int = 3) -> byte
 class _RateLimitedHTTP:
     """Thread-safe JSON GET helper with polite per-host pacing and retry."""
 
-    def __init__(self, min_interval: float = 0.2, timeout: float = 15.0) -> None:
+    def __init__(
+        self, min_interval: float = 0.2, timeout: float = 15.0, cooldown_base: float = 4.0
+    ) -> None:
         self.min_interval = min_interval
         self.timeout = timeout
+        self.cooldown_base = cooldown_base
         self._lock = threading.Lock()
         self._last_ts = 0.0
+        self._cooldown_until = 0.0
 
-    def get_json(self, url: str, retries: int = 3) -> dict[str, Any]:
+    def get_json(self, url: str, retries: int = 4) -> dict[str, Any]:
         last_err: Exception | None = None
         for attempt in range(retries):
             with self._lock:
-                wait = self.min_interval - (time.monotonic() - self._last_ts)
+                now = time.monotonic()
+                wait = max(self._cooldown_until - now, self.min_interval - (now - self._last_ts))
                 if wait > 0:
                     time.sleep(wait)
                 self._last_ts = time.monotonic()
@@ -285,7 +290,9 @@ class _RateLimitedHTTP:
             except urllib.error.HTTPError as exc:
                 last_err = exc
                 if exc.code in {429, 403, 500, 502, 503, 504}:
-                    time.sleep(2.0 * (attempt + 1))
+                    backoff = self.cooldown_base * (attempt + 1)
+                    with self._lock:
+                        self._cooldown_until = max(self._cooldown_until, time.monotonic() + backoff)
                     continue
                 raise
             except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
@@ -297,7 +304,10 @@ class _RateLimitedHTTP:
             err = payload.get("error") if isinstance(payload, dict) else None
             if isinstance(err, dict) and err.get("code") == 4:
                 last_err = RuntimeError(f"API quota limit: {err.get('message', '')}")
-                time.sleep(2.5 * (attempt + 1))
+                with self._lock:
+                    self._cooldown_until = max(
+                        self._cooldown_until, time.monotonic() + self.cooldown_base * (attempt + 1)
+                    )
                 continue
             return payload if isinstance(payload, dict) else {}
 
@@ -462,8 +472,11 @@ class DeezerClient:
         album: str = "",
         duration_sec: int = 0,
     ) -> tuple[TrackCandidate, float] | None:
-        query = f"{artist} {title}".strip()
+        clean_title = _PAREN_NOISE_RE.sub(" ", title or "").strip() or title
+        query = f"{artist} {clean_title}".strip()
         candidates = self.search_tracks(query, limit=10)
+        if not candidates and clean_title != title:
+            candidates = self.search_tracks(f"{artist} {title}".strip(), limit=10)
         if not candidates:
             return None
         best: tuple[float, TrackCandidate] | None = None
@@ -499,8 +512,9 @@ class ITunesClient:
 
     BASE = "https://itunes.apple.com"
 
-    def __init__(self, min_interval: float = 0.6) -> None:
-        self._http = _RateLimitedHTTP(min_interval=min_interval)
+    def __init__(self, min_interval: float = 3.1) -> None:
+        # Apple iTunes Search API enforces ~20 req/min per IP; pace safely & back off on 403/429.
+        self._http = _RateLimitedHTTP(min_interval=min_interval, cooldown_base=20.0)
 
     @staticmethod
     def _parse_track(
@@ -576,7 +590,8 @@ class ITunesClient:
         duration_sec: int = 0,
         countries: tuple[str, ...] = ("tw", "jp", "us"),
     ) -> tuple[TrackCandidate, float] | None:
-        query = f"{artist} {title}".strip()
+        clean_title = _PAREN_NOISE_RE.sub(" ", title or "").strip() or title
+        query = f"{artist} {clean_title}".strip()
         best_overall: tuple[float, TrackCandidate] | None = None
         for country in countries:
             candidates = self.search_songs(query, country=country, limit=8)
@@ -591,7 +606,7 @@ class ITunesClient:
                 )
                 if best_overall is None or s > best_overall[0]:
                     best_overall = (s, cand)
-            if best_overall is not None and best_overall[0] >= 12.0:
+            if best_overall is not None and best_overall[0] >= 8.5:
                 return best_overall[1], best_overall[0]
         if best_overall is not None and best_overall[0] >= 6.0:
             return best_overall[1], best_overall[0]

@@ -78,14 +78,16 @@ def _fetch_one(
     label = f"{artist} - {title}" if artist else title
 
     dz_hit: tuple[TrackCandidate, float] | None = None
+    dz_err: Exception | None = None
     try:
         dz_hit = deezer.find_best_track_scored(
             artist, title, album=album, duration_sec=duration_sec
         )
-    except Exception:
-        dz_hit = None
+    except Exception as exc:
+        dz_err = exc
 
     best_hit = dz_hit
+    it_err: Exception | None = None
     # Cross-check iTunes whenever Deezer missed or returned a less-than-certain match
     if dz_hit is None or dz_hit[1] < 11.0:
         it_hit: tuple[TrackCandidate, float] | None = None
@@ -93,12 +95,16 @@ def _fetch_one(
             it_hit = itunes.find_best_track_scored(
                 artist, title, album=album, duration_sec=duration_sec, countries=countries
             )
-        except Exception:
-            it_hit = None
+        except Exception as exc:
+            it_err = exc
         if it_hit is not None and (best_hit is None or it_hit[1] > best_hit[1]):
             best_hit = it_hit
 
     if best_hit is None:
+        if it_err is not None:
+            return "error", f"{label} ({it_err})"
+        if dz_err is not None:
+            return "error", f"{label} ({dz_err})"
         return "miss", label
     cand, match_score = best_hit
 
@@ -220,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     deezer = DeezerClient(min_interval=0.15)
-    itunes = ITunesClient(min_interval=0.9)
+    itunes = ITunesClient(min_interval=3.1)
     countries = tuple(c.strip() for c in args.countries.split(",") if c.strip()) or ("us",)
     write_lock = threading.Lock()
 
