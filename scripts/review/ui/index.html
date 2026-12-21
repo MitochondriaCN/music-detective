@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music Detective · Pending Review</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="title">Music Review <small id="total"></small></div>
+  <div class="stats">
+    <span class="keep">喜欢/保留 <b id="keep">0</b></span>
+    <span class="far">相去甚远 <b id="far">0</b></span>
+    <span class="drop">丢弃 <b id="drop">0</b></span>
+    <span class="skip">跳过 <b id="skip">0</b></span>
+    <span>未审查 <b id="unreviewed">0</b></span>
+  </div>
+</header>
+<div class="toolbar">
+  <select id="filter">
+    <option value="unreviewed">未审查</option>
+    <option value="all">全部</option>
+    <option value="keep">保留</option>
+    <option value="far">相去甚远</option>
+    <option value="drop">丢弃</option>
+    <option value="skip">跳过</option>
+  </select>
+  <button id="prev">← 上一首</button>
+  <span id="position">0 / 0</span>
+  <button id="next">下一首 →</button>
+  <label class="toggle"><input type="checkbox" id="autoplay" checked> 切歌自动播放</label>
+  <button id="finalize" class="primary">完成并写入训练集</button>
+</div>
+<main>
+  <div id="card" class="card"></div>
+</main>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <h2 id="modal-title">完成审查</h2>
+    <div id="modal-body"></div>
+    <div class="modal-actions">
+      <button id="modal-close">取消</button>
+      <button id="modal-confirm" class="primary">确认写入训练集</button>
+    </div>
+  </div>
+</div>
+<script src="/app.js" defer></script>
+</body>
+</html>

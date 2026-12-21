@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music Detective · Dataset Browser</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="title">Dataset Browser</div>
+  <div class="stats" id="stats"></div>
+</header>
+<div class="toolbar">
+  <select id="split">
+    <option value="train">train（可编辑）</option>
+    <option value="eval">eval（冻结只读）</option>
+  </select>
+  <select id="label">
+    <option value="pos">pos（喜欢）</option>
+    <option value="neg">neg（不喜欢）</option>
+    <option value="all">全部</option>
+  </select>
+  <input id="search" type="search" placeholder="筛选歌名 / 艺人 / 目录...">
+  <span id="shown" class="muted">0 首</span>
+</div>
+<div class="player-bar">
+  <div id="now-playing" class="now-playing">未在播放</div>
+  <audio id="player" controls preload="auto"></audio>
+</div>
+<main>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:46px">播放</th>
+        <th>曲目</th>
+        <th>艺人 / 分组</th>
+        <th>标签</th>
+        <th style="width:90px">大小</th>
+        <th style="width:170px">操作</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script src="/app.js" defer></script>
+</body>
+</html>

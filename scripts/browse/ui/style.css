@@ -1,0 +1,80 @@
+:root {
+  --bg: #101216;
+  --panel: #191d24;
+  --panel-2: #222833;
+  --border: #2c3340;
+  --text: #eef1f6;
+  --muted: #98a2b3;
+  --pos: #2ecc71;
+  --neg: #f39c12;
+  --danger: #e74c3c;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.title { font-size: 18px; font-weight: 700; }
+.stats { font-size: 13px; color: var(--muted); display: flex; gap: 16px; }
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  background: #14171d;
+  border-bottom: 1px solid var(--border);
+}
+select, input, button {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+input[type="search"] { min-width: 240px; }
+button { cursor: pointer; }
+button:hover { border-color: #4a5568; }
+button.danger { color: var(--danger); border-color: #6b2520; }
+.muted { color: var(--muted); font-size: 13px; }
+.player-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.now-playing { font-size: 13px; min-width: 220px; color: #c7d0df; }
+.player-bar audio { flex: 1; min-width: 260px; height: 36px; }
+main { padding: 16px 20px 40px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+th { color: var(--muted); font-weight: 600; }
+tr:hover { background: rgba(255, 255, 255, 0.03); }
+.tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+.tag.pos { background: rgba(46, 204, 113, 0.15); color: var(--pos); }
+.tag.neg { background: rgba(243, 156, 18, 0.15); color: var(--neg); }
+.ops { display: flex; gap: 6px; }

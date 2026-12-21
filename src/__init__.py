@@ -1,0 +1,1 @@
+"""Music Detective core package."""
