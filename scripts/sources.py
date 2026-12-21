@@ -253,8 +253,12 @@ def download_bytes(url: str, *, timeout: float = 30.0, retries: int = 3) -> byte
     raise RuntimeError(f"Failed to download {url}: {last_err}")
 
 
+class RateLimitError(RuntimeError):
+    """Raised when an upstream API rejects requests with 403/429 rate limiting."""
+
+
 class _RateLimitedHTTP:
-    """Thread-safe JSON GET helper with polite per-host pacing and retry."""
+    """Thread-safe JSON GET helper with polite per-host pacing and bounded backoff."""
 
     def __init__(
         self, min_interval: float = 0.2, timeout: float = 15.0, cooldown_base: float = 4.0
@@ -263,19 +267,27 @@ class _RateLimitedHTTP:
         self.timeout = timeout
         self.cooldown_base = cooldown_base
         self._lock = threading.Lock()
-        self._last_ts = 0.0
-        self._cooldown_until = 0.0
+        self._next_allowed = 0.0
 
-    def get_json(self, url: str, retries: int = 4) -> dict[str, Any]:
-        last_err: Exception | None = None
-        for attempt in range(retries):
+    def _acquire_slot(self) -> None:
+        while True:
             with self._lock:
                 now = time.monotonic()
-                wait = max(self._cooldown_until - now, self.min_interval - (now - self._last_ts))
-                if wait > 0:
-                    time.sleep(wait)
-                self._last_ts = time.monotonic()
+                if now >= self._next_allowed:
+                    self._next_allowed = now + self.min_interval
+                    return
+                wait = self._next_allowed - now
+            time.sleep(min(wait, 1.0))
 
+    def _push_cooldown(self, seconds: float) -> None:
+        with self._lock:
+            self._next_allowed = max(self._next_allowed, time.monotonic() + seconds)
+
+    def get_json(self, url: str, retries: int = 3) -> dict[str, Any]:
+        last_err: Exception | None = None
+        rate_limited = False
+        for attempt in range(retries):
+            self._acquire_slot()
             req = urllib.request.Request(
                 url,
                 headers={
@@ -289,28 +301,31 @@ class _RateLimitedHTTP:
                     payload = json.loads(resp.read().decode("utf-8", errors="replace"))
             except urllib.error.HTTPError as exc:
                 last_err = exc
-                if exc.code in {429, 403, 500, 502, 503, 504}:
+                if exc.code in {429, 403}:
+                    rate_limited = True
                     backoff = self.cooldown_base * (attempt + 1)
-                    with self._lock:
-                        self._cooldown_until = max(self._cooldown_until, time.monotonic() + backoff)
+                    self._push_cooldown(backoff)
+                    continue
+                if exc.code in {500, 502, 503, 504}:
+                    self._push_cooldown(2.0 * (attempt + 1))
                     continue
                 raise
             except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
                 last_err = exc
-                time.sleep(1.5 * (attempt + 1))
+                time.sleep(1.0 * (attempt + 1))
                 continue
 
             # Deezer signals rate-limit inside JSON body as {"error": {"code": 4, ...}}
             err = payload.get("error") if isinstance(payload, dict) else None
             if isinstance(err, dict) and err.get("code") == 4:
-                last_err = RuntimeError(f"API quota limit: {err.get('message', '')}")
-                with self._lock:
-                    self._cooldown_until = max(
-                        self._cooldown_until, time.monotonic() + self.cooldown_base * (attempt + 1)
-                    )
+                rate_limited = True
+                last_err = RateLimitError(f"API quota limit: {err.get('message', '')}")
+                self._push_cooldown(self.cooldown_base * (attempt + 1))
                 continue
             return payload if isinstance(payload, dict) else {}
 
+        if rate_limited:
+            raise RateLimitError(f"Rate limited on {url}: {last_err}")
         raise RuntimeError(f"GET failed for {url}: {last_err}")
 
 
@@ -512,9 +527,9 @@ class ITunesClient:
 
     BASE = "https://itunes.apple.com"
 
-    def __init__(self, min_interval: float = 3.1) -> None:
-        # Apple iTunes Search API enforces ~20 req/min per IP; pace safely & back off on 403/429.
-        self._http = _RateLimitedHTTP(min_interval=min_interval, cooldown_base=20.0)
+    def __init__(self, min_interval: float = 2.6) -> None:
+        # Apple iTunes Search API enforces ~20 req/min per IP; pace safely with bounded backoff.
+        self._http = _RateLimitedHTTP(min_interval=min_interval, cooldown_base=8.0)
 
     @staticmethod
     def _parse_track(
@@ -606,10 +621,9 @@ class ITunesClient:
                 )
                 if best_overall is None or s > best_overall[0]:
                     best_overall = (s, cand)
-            if best_overall is not None and best_overall[0] >= 8.5:
+            # Stop immediately once a storefront yields a valid match (saves rate-limit quota)
+            if best_overall is not None and best_overall[0] >= 6.0:
                 return best_overall[1], best_overall[0]
-        if best_overall is not None and best_overall[0] >= 6.0:
-            return best_overall[1], best_overall[0]
         return None
 
     def find_best_track(

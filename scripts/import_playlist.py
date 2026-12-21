@@ -176,8 +176,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42, help="Random seed when --shuffle is set.")
     parser.add_argument(
         "--countries",
-        default="tw,jp,us",
-        help="iTunes fallback storefront countries (comma-separated).",
+        default="tw,us",
+        help="iTunes fallback storefront countries (comma-separated, default: tw,us).",
     )
     parser.add_argument("--workers", type=int, default=4, help="Concurrent download workers.")
     parser.add_argument(
@@ -226,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     deezer = DeezerClient(min_interval=0.15)
-    itunes = ITunesClient(min_interval=3.1)
+    itunes = ITunesClient(min_interval=2.6)
     countries = tuple(c.strip() for c in args.countries.split(",") if c.strip()) or ("us",)
     write_lock = threading.Lock()
 
@@ -255,13 +255,7 @@ def main(argv: list[str] | None = None) -> int:
             stats[status] = stats.get(status, 0) + 1
             if status in {"miss", "error"}:
                 missed.append(msg)
-            if (
-                idx % 25 == 0
-                or idx == len(unique_rows)
-                or status in {"miss", "error"}
-                or args.dry_run
-            ):
-                print(f"  [{idx}/{len(unique_rows)}] [{status:>6}] {msg}", flush=True)
+            print(f"  [{idx}/{len(unique_rows)}] [{status:>6}] {msg}", flush=True)
 
     print(f"Done: {stats}", flush=True)
     if missed:
