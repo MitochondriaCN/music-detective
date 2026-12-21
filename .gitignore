@@ -13,6 +13,7 @@ data/*
 # Generated models, caches, crawler & review state
 artifacts/
 
-# OS / editor noise
+# OS / editor / local agent noise
 .DS_Store
 Thumbs.db
+.commandcode/
