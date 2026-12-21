@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 USER_AGENT = "music-detective/0.1 (+local-personal-tool)"
+AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".wma"}
+_TRACK_ID_SUFFIX_RE = re.compile(r"_(?:deezer|itunes)_\d+$")
 
 _PAREN_NOISE_RE = re.compile(
     r"[\(\[\{][^\)\]\}]*"
@@ -231,6 +233,58 @@ def parse_playlist_file(path: Path) -> list[dict[str, str]]:
     return rows
 
 
+def _read_audio_tags(path: Path) -> tuple[str, str]:
+    """Read (artist, title) from audio metadata via PyAV, returning ('', '') on failure."""
+    try:
+        import av  # local import keeps sources.py lightweight when tags aren't needed
+
+        with av.open(str(path)) as container:
+            meta = {str(k).lower(): str(v).strip() for k, v in (container.metadata or {}).items()}
+        artist = meta.get("artist") or meta.get("album_artist") or meta.get("albumartist") or ""
+        title = meta.get("title") or ""
+        return artist.strip(), title.strip()
+    except Exception:
+        return "", ""
+
+
+def scan_audio_dir(directory: Path) -> list[dict[str, str]]:
+    """Scan a local folder of audio files into track rows with artist and title.
+
+    Supports both flat ``Artist - Title.<ext>`` layouts (such as ``data/train/pos`` or
+    ``artifacts/crawler/liked``) and arbitrary nested music folders via embedded audio tags
+    or parent subdirectory names.
+    """
+    if not directory.is_dir():
+        return []
+    rows: list[dict[str, str]] = []
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in AUDIO_SUFFIXES:
+            continue
+        rel_parts = path.relative_to(directory).parts
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+
+        stem = _TRACK_ID_SUFFIX_RE.sub("", path.stem).strip()
+        artist = ""
+        title = stem
+        if " - " in stem:
+            artist, title = (part.strip() for part in stem.split(" - ", 1))
+
+        if not artist:
+            tag_artist, tag_title = _read_audio_tags(path)
+            if tag_artist:
+                artist = tag_artist
+            if tag_title:
+                title = tag_title
+
+        if not artist and len(rel_parts) >= 2:
+            artist = rel_parts[0].strip()
+
+        if title or artist:
+            rows.append({"artist": artist, "title": title})
+    return rows
+
+
 def download_bytes(url: str, *, timeout: float = 30.0, retries: int = 3) -> bytes:
     """Download raw bytes (audio preview or cover image) with simple retry/backoff."""
     last_err: Exception | None = None
@@ -339,7 +393,12 @@ class DeezerClient:
 
     @staticmethod
     def _parse_track(
-        raw: dict[str, Any], *, discovery: str = "", default_genre: str = ""
+        raw: dict[str, Any],
+        *,
+        discovery: str = "",
+        default_genre: str = "",
+        default_album: str = "",
+        default_cover: str = "",
     ) -> TrackCandidate | None:
         preview = str(raw.get("preview") or "").strip()
         tid = raw.get("id")
@@ -347,8 +406,10 @@ class DeezerClient:
             return None
         artist_obj = raw.get("artist") if isinstance(raw.get("artist"), dict) else {}
         album_obj = raw.get("album") if isinstance(raw.get("album"), dict) else {}
-        cover = str(album_obj.get("cover_big") or album_obj.get("cover_medium") or "") or str(
-            artist_obj.get("picture_big") or ""
+        cover = (
+            str(album_obj.get("cover_big") or album_obj.get("cover_medium") or "")
+            or default_cover
+            or str(artist_obj.get("picture_big") or "")
         )
         release = str(raw.get("release_date") or "")
         year = release[:4] if len(release) >= 4 and release[:4].isdigit() else ""
@@ -358,7 +419,7 @@ class DeezerClient:
             source_id=str(tid),
             title=str(raw.get("title") or "").strip(),
             artist=str(artist_obj.get("name") or "").strip(),
-            album=str(album_obj.get("title") or "").strip(),
+            album=str(album_obj.get("title") or default_album).strip(),
             year=year,
             genre=default_genre,
             duration_sec=int(raw.get("duration") or 0),
@@ -452,6 +513,87 @@ class DeezerClient:
             for a in items
             if isinstance(a, dict) and a.get("id")
         ]
+
+    def artist_radio(
+        self, artist_id: int, *, limit: int = 40, discovery: str = ""
+    ) -> list[TrackCandidate]:
+        url = f"{self.BASE}/artist/{artist_id}/radio?limit={limit}"
+        items = self._http.get_json(url).get("data", [])
+        disc = discovery or f"deezer:artist_radio:{artist_id}"
+        out: list[TrackCandidate] = []
+        for raw in items:
+            if isinstance(raw, dict):
+                cand = self._parse_track(raw, discovery=disc)
+                if cand is not None:
+                    out.append(cand)
+        return out
+
+    def artist_albums(self, artist_id: int, *, limit: int = 12) -> list[tuple[int, str, str]]:
+        """Return deduplicated (album_id, title, cover_url) entries for an artist."""
+        url = f"{self.BASE}/artist/{artist_id}/albums?limit={limit}"
+        items = self._http.get_json(url).get("data", [])
+        out: list[tuple[int, str, str]] = []
+        seen_titles: set[str] = set()
+        for item in items:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            title = str(item.get("title") or "").strip()
+            norm = normalize_text(title)
+            if norm and norm in seen_titles:
+                continue
+            if norm:
+                seen_titles.add(norm)
+            cover = str(item.get("cover_big") or item.get("cover_medium") or "")
+            out.append((int(item["id"]), title, cover))
+        return out
+
+    def album_tracks(
+        self,
+        album_id: int,
+        *,
+        limit: int = 30,
+        discovery: str = "",
+        album_title: str = "",
+        cover_url: str = "",
+    ) -> list[TrackCandidate]:
+        url = f"{self.BASE}/album/{album_id}/tracks?limit={limit}"
+        items = self._http.get_json(url).get("data", [])
+        disc = discovery or f"deezer:album:{album_id}"
+        out: list[TrackCandidate] = []
+        for raw in items:
+            if isinstance(raw, dict):
+                cand = self._parse_track(
+                    raw,
+                    discovery=disc,
+                    default_album=album_title,
+                    default_cover=cover_url,
+                )
+                if cand is not None:
+                    out.append(cand)
+        return out
+
+    def genre_radios(self, genre_id: int, *, limit: int = 10) -> list[tuple[int, str]]:
+        url = f"{self.BASE}/genre/{genre_id}/radios?limit={limit}"
+        items = self._http.get_json(url).get("data", [])
+        return [
+            (int(r["id"]), str(r.get("title") or ""))
+            for r in items
+            if isinstance(r, dict) and r.get("id")
+        ]
+
+    def radio_tracks(
+        self, radio_id: int, *, limit: int = 40, discovery: str = ""
+    ) -> list[TrackCandidate]:
+        url = f"{self.BASE}/radio/{radio_id}/tracks?limit={limit}"
+        items = self._http.get_json(url).get("data", [])
+        disc = discovery or f"deezer:radio:{radio_id}"
+        out: list[TrackCandidate] = []
+        for raw in items:
+            if isinstance(raw, dict):
+                cand = self._parse_track(raw, discovery=disc)
+                if cand is not None:
+                    out.append(cand)
+        return out
 
     def search_tracks(self, query: str, *, limit: int = 50) -> list[TrackCandidate]:
         q = urllib.parse.quote(query.strip())

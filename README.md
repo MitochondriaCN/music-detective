@@ -95,21 +95,25 @@ macOS / Linux：
 
 ### 1. 自动 30 秒试听爬虫
 
-`scripts/music_crawler.py` 只调用本地 `/predict` 打分，**完全不碰 `data/` 或训练产物**。所有状态和抓到的高分试听都放在 `artifacts/crawler/` 下。先确保本地打分服务已经启动：
+`scripts/music_crawler.py` 只调用本地 `/predict` 打分，**默认完全不碰 `data/` 或训练产物**（除非你主动用 `--seed-dir` 指定本地歌库目录只读提取种子）。所有状态和抓到的高分试听都放在 `artifacts/crawler/` 下。先确保本地打分服务已经启动：
 
 ```bash
-# 推荐：从自己的 Apple Music 歌单提取种子艺人，沿 Deezer 关联艺人图谱向外扩圈，
-# 同时自动跳过歌单里已经有的歌，专门挖新歌
-uv run python scripts/music_crawler.py --seed-playlist /path/to/音乐.txt --threshold 0.70
+# 推荐：直接拿本地音频目录（如 data/train/pos 或 artifacts/crawler/liked）抽种子艺人、自动去重，
+# 按模型打分自动走关联艺人图谱 + 艺人电台 + 高分艺人专辑深挖（零关键词、不依赖 Apple Music 导出）
+uv run python scripts/music_crawler.py --seed-dir data/train/pos --threshold 0.85
+
+# 可以叠加多个目录（例如训练集正样本 + 审查收藏）；重训模型后可加 --reset-queue 清空旧队列重新探索
+uv run python scripts/music_crawler.py --seed-dir data/train/pos --seed-dir artifacts/crawler/liked --threshold 0.85 --reset-queue
 
 # 按指定艺人向外扩圈
 uv run python scripts/music_crawler.py --artists "ZUTOMAYO,Genesis,Toto,Avicii" --threshold 0.70
 
-# 扫 Deezer 分类榜与分类艺人（如 152=摇滚, 85=另类, 132=流行, 173=影视/游戏, 113=舞曲）
-uv run python scripts/music_crawler.py --genres 152,85,173,113
+# 扫 Deezer 分类榜、分类电台与分类艺人（如 152=摇滚, 85=另类, 132=流行, 173=影视/游戏, 113=舞曲），
+# 撞见高分曲会自动把该艺人塞回图谱继续深挖
+uv run python scripts/music_crawler.py --genres 152,85,173,113 --threshold 0.85
 
-# 按关键词搜歌和歌单（加 --source both 会同时搜 iTunes 中日美区，对华语/小众日摇覆盖更好）
-uv run python scripts/music_crawler.py --keywords "city pop,math rock,game ost" --source both
+# 也支持从文本歌单或 Apple Music 导出文件做种子，或用 --keywords 搜歌/歌单
+uv run python scripts/music_crawler.py --seed-playlist /path/to/音乐.txt --threshold 0.70
 
 # 冒烟测试：只评估 10 首
 uv run python scripts/music_crawler.py --artists "Genesis" --limit-tracks 10
