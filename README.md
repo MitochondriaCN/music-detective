@@ -1,5 +1,7 @@
 # music-detective
 
+**警告：这个项目是vibe coding，代码我没怎么看。**
+
 一个按个人听歌偏好自动找歌的本地工具。底层用冻结的 `OpenMuQ/MuQ-large-msd-iter`（310M 音乐自监督 Conformer，纯音频表征，偏编曲、和声、旋律与节奏、不依赖歌词或语种），上面接一个 `scikit-learn` 二分类器，用来判断一首歌合不合自己胃口。项目配了本地打分服务、30 秒试听爬虫（Deezer + iTunes 公开接口，免登录免验证码）、网页试听审查与入库工具，以及数据集浏览工具。
 
 代码用 `uv` 管理 Python 依赖，Windows / Linux 会自动拉取 CUDA 12.4 版 PyTorch（针对 8GB 显存做过适配），macOS 也可直接运行除重度提特征外的所有工具。
